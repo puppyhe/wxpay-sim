@@ -75,6 +75,15 @@ go run . help                      # 查看全部参数
 
 ### 改 API 地址
 
+| | 地址 |
+|---|---|
+| 微信支付 APIv3（真实环境） | 主域名 `https://api.mch.weixin.qq.com`，备域名 `https://api2.mch.weixin.qq.com` |
+| 模拟器 | `http://127.0.0.1:9101`（用 `-addr` 修改） |
+
+两者的接口路径完全相同，把项目里的域名换掉即可。模拟器自己不访问微信支付，所以真实域名不需要在模拟器里配置。
+
+> 如果项目按官方的[跨城冗灾指引](https://pay.weixin.qq.com/doc/v3/merchant/4012075113)实现了「主域名异常时自动切换到备域名」，请把备域名也指向模拟器。否则在模拟超时、变慢时，请求可能被切到真实的微信支付。
+
 微信支付的各个 SDK 都允许替换 API 域名，下面是两个 Go SDK 的写法（与仓库端到端测试里的写法一致）。
 
 **`github.com/wechatpay-apiv3/wechatpay-go`**：给它一个自定义的 `http.Client`，把发往 `api.mch.weixin.qq.com` 的请求改发到模拟器。
@@ -338,6 +347,39 @@ main.go                 命令行：init / serve / version
 internal/sim/           领域模型与状态机：订单、退款、回调重试、账单、验签、持久化
 internal/server/        HTTP 层：/v3 接口、控制 API、控制台页面（static/）
 ```
+
+### 接口与官方文档对照
+
+模拟器实现的每个接口都对应一篇官方文档，行为以文档为准。链接核对于 2026 年 12 月。
+
+| 功能 | 请求 | 官方文档 | 代码位置 |
+|---|---|---|---|
+| 下单 | `POST /v3/pay/transactions/{jsapi｜app｜h5｜native}` | [JSAPI 下单](https://pay.weixin.qq.com/doc/v3/merchant/4012791856) · [APP 下单](https://pay.weixin.qq.com/doc/v3/merchant/4013070347) · [H5 下单](https://pay.weixin.qq.com/doc/v3/merchant/4012791834) · [Native 下单](https://pay.weixin.qq.com/doc/v3/merchant/4012791877) | `internal/server/pay.go`：`prepay`、`validatePrepay` |
+| 查单 | `GET /v3/pay/transactions/out-trade-no/{out_trade_no}`、`GET /v3/pay/transactions/id/{transaction_id}` | [商户订单号查询订单](https://pay.weixin.qq.com/doc/v3/merchant/4013070356) · [微信订单号查询订单](https://pay.weixin.qq.com/doc/v3/merchant/4013070354) | `internal/server/pay.go`：`queryOrder` |
+| 关单 | `POST /v3/pay/transactions/out-trade-no/{out_trade_no}/close` | [关闭订单](https://pay.weixin.qq.com/doc/v3/merchant/4012791860) | `internal/server/pay.go`：`closeOrder` |
+| 支付通知 | 回调下单时传入的 `notify_url` | [支付成功通知](https://pay.weixin.qq.com/doc/v3/merchant/4013070368) | `internal/sim/store.go`：`transactionEvent`；`internal/sim/events.go`：`PrepareDelivery` |
+| 申请退款 | `POST /v3/refund/domestic/refunds` | [申请退款](https://pay.weixin.qq.com/doc/v3/merchant/4012791862) | `internal/server/refund.go`：`createRefund` |
+| 查询退款 | `GET /v3/refund/domestic/refunds/{out_refund_no}` | [查询退款](https://pay.weixin.qq.com/doc/v3/merchant/4012791863) | `internal/server/refund.go`：`queryRefund` |
+| 退款通知 | 回调申请退款时传入的 `notify_url`，没传则回调商户配置的退款地址；两者都没有时回调订单的 `notify_url` | [退款结果通知](https://pay.weixin.qq.com/doc/v3/merchant/4012791865) | `internal/sim/refund.go` |
+| 平台证书 | `GET /v3/certificates` | [获取平台证书](https://pay.weixin.qq.com/doc/v3/merchant/4012551764) | `internal/server/certbill.go`：`certificates` |
+| 交易账单 | `GET /v3/bill/tradebill`、`GET /v3/billdownload/file` | [申请交易账单](https://pay.weixin.qq.com/doc/v3/merchant/4012791866) · [下载账单](https://pay.weixin.qq.com/doc/v3/merchant/4012791868) | `internal/server/certbill.go`：`tradeBill`、`downloadBill`；`internal/sim/bill.go` |
+| 请求的签名与验签 | 所有接口 | [签名生成](https://pay.weixin.qq.com/doc/v3/merchant/4012365342) · [接口规则](https://pay.weixin.qq.com/doc/v3/merchant/4012081709) | `internal/server/v3.go`：`parseAuthorization`、`writeSigned`；`internal/sim/store.go`：`Authenticate` |
+| 回调与证书的解密 | — | [证书和回调报文解密](https://pay.weixin.qq.com/doc/v3/merchant/4012071382) | `internal/sim/crypto.go` |
+
+查单应答与支付通知共用的交易对象在 `internal/sim/model.go` 的 `Transaction()`。
+
+### 微信支付接口变了怎么改
+
+1. **路径或请求方法变了**：接口路径集中在一处，改 `internal/server/v3.go` 的 `resolve()`。没有匹配的路径会返回 `404 NOT_FOUND`。
+2. **请求参数或应答字段变了**：改上表「代码位置」里的处理函数，参数校验与应答结构体都在同一个文件里。
+3. **订单、退款的状态流转或回调重试节奏变了**：改 `internal/sim/` 下的 `store.go`、`refund.go`、`events.go`、`dispatcher.go`。
+4. **签名或加密方式变了**：改 `internal/sim/crypto.go` 和 `internal/server/v3.go` 的 `writeSigned()`。
+5. **账单格式变了**：改 `internal/sim/bill.go`。
+6. 改完对照官方文档补测试：`internal/server/*_test.go` 与 `internal/sim/sim_test.go`。其中 `sdk_official_test.go` 和 `sdk_gopay_test.go` 用官方 SDK 走完整流程，最容易发现协议层面的偏差。
+
+README 里出现的每个接口路径都有测试核对（`static_test.go` 的 `TestReadmeEndpoints`），改了 `resolve()` 之后它会提醒你同步修改 README。
+
+### 运行测试
 
 运行时只依赖 Go 标准库。`wechatpay-go` 与 `gopay` 只在测试里使用。
 

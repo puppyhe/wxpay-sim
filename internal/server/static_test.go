@@ -1,6 +1,8 @@
 package server
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -121,4 +123,88 @@ func mustStatic(t *testing.T, name string) string {
 		t.Fatalf("读取嵌入的静态文件 %s 失败: %v", name, err)
 	}
 	return string(data)
+}
+
+// readmeEndpointRe 匹配 README 里用反引号标出的接口写法，例如 `GET /v3/certificates`；
+// 查询串不参与匹配。不是以请求方法或 /v3/ 开头的片段（例如应答示例）不算接口写法。
+var readmeEndpointRe = regexp.MustCompile("^(?:(GET|POST|PUT|DELETE|PATCH)\\s+)?(/v3/[^?\\s`]+)")
+
+// expandEndpointPattern 把路径里的占位符换成具体取值：场景占位符展开成四种支付场景，其余占位符换成样例值。
+func expandEndpointPattern(pattern string) []string {
+	i := strings.Index(pattern, "{")
+	if i < 0 {
+		return []string{pattern}
+	}
+	j := strings.Index(pattern[i:], "}")
+	if j < 0 {
+		return []string{pattern}
+	}
+	name, rest := pattern[i+1:i+j], pattern[i+j+1:]
+	values := []string{"x"}
+	if strings.Contains(name, "｜") {
+		values = strings.Split(name, "｜")
+	}
+	var out []string
+	for _, value := range values {
+		out = append(out, expandEndpointPattern(pattern[:i]+value+rest)...)
+	}
+	return out
+}
+
+// readmeSection 返回 README 里从 startHeading 到 endHeading 之间的字节范围，找不到标题时让测试失败。
+func readmeSection(t *testing.T, readme, startHeading, endHeading string) (int, int) {
+	t.Helper()
+	start, end := strings.Index(readme, startHeading), strings.Index(readme, endHeading)
+	if start < 0 || end < start {
+		t.Fatalf("README 里找不到「%s」到「%s」之间的内容", startHeading, endHeading)
+	}
+	return start, end
+}
+
+// README 里出现的每个 /v3 接口都必须被模拟器实现、请求方法一致；反过来，已实现的接口也要写进
+// README 的「接口与官方文档对照」一节。微信支付的接口有变动时，只改代码或只改文档都会在这里被拦下来。
+// 新增接口时在下面的列表里加一行。
+func TestReadmeEndpoints(t *testing.T) {
+	blob, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatalf("读取 README.md 失败: %v", err)
+	}
+	readme := string(blob)
+	tableStart, tableEnd := readmeSection(t, readme, "### 接口与官方文档对照", "### 微信支付接口变了怎么改")
+	s := &Server{}
+	inTable := map[string]bool{}
+	for _, m := range regexp.MustCompile("`([^`\n]+)`").FindAllStringSubmatchIndex(readme, -1) {
+		em := readmeEndpointRe.FindStringSubmatch(readme[m[2]:m[3]])
+		if em == nil {
+			continue
+		}
+		method, pattern := em[1], em[2]
+		if tableStart <= m[2] && m[3] <= tableEnd {
+			inTable[method+" "+pattern] = true
+		}
+		for _, path := range expandEndpointPattern(pattern) {
+			// resolve 接收的是去掉 /v3/ 前缀之后的路径段。
+			_, _, got, ok := s.resolve(strings.Split(strings.Trim(strings.TrimPrefix(path, "/v3"), "/"), "/"))
+			if !ok {
+				t.Errorf("README 里的接口 %s %s 没有被模拟器实现", method, path)
+			} else if got != method {
+				t.Errorf("README 里 %s %s 的请求方法与实现不一致，实现是 %s", method, path, got)
+			}
+		}
+	}
+	for _, want := range []string{
+		"POST /v3/pay/transactions/{jsapi｜app｜h5｜native}",
+		"GET /v3/pay/transactions/out-trade-no/{out_trade_no}",
+		"GET /v3/pay/transactions/id/{transaction_id}",
+		"POST /v3/pay/transactions/out-trade-no/{out_trade_no}/close",
+		"POST /v3/refund/domestic/refunds",
+		"GET /v3/refund/domestic/refunds/{out_refund_no}",
+		"GET /v3/certificates",
+		"GET /v3/bill/tradebill",
+		"GET /v3/billdownload/file",
+	} {
+		if !inTable[want] {
+			t.Errorf("README「接口与官方文档对照」一节缺少 %s", want)
+		}
+	}
 }
