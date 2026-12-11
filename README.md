@@ -396,7 +396,7 @@ cd wxpay-sim
 go test ./... -count=1
 ```
 
-提交代码前确认 `gofmt -l .` 没有输出，并且 `go vet ./...`、`go test ./... -race -count=1` 通过。推送到 GitHub 后，CI（`.github/workflows/ci.yml`）会运行同样的三项检查。
+提交代码前确认 `gofmt -l .` 没有输出，并且 `go vet ./...`、`go test ./... -race -count=1` 通过。
 
 ## 许可证
 
