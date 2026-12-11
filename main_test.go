@@ -24,9 +24,11 @@ func runInDir(t *testing.T, f func()) {
 	f()
 }
 
+// 测试用的假数据。appid 故意不写成「wx + 16 位十六进制」：那是真实微信 appid 的格式，
+// 放进公开仓库会被 GitHub 的密钥扫描当成泄露的密钥报警。
 const (
 	initMchID    = "1900000109"
-	initAppID    = "wx26de3a1b2c3f4e55"
+	initAppID    = "wx-test-appid"
 	initAPIv3Key = "0123456789abcdef0123456789abcdef"
 )
 
