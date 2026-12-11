@@ -161,6 +161,27 @@ func TestConfigMerchants(t *testing.T) {
 	})
 }
 
+// 只有监听全部网卡或非回环地址时才提醒：默认地址、localhost 与 IPv6 回环都不该误报。
+func TestListensBeyondLocal(t *testing.T) {
+	cases := map[string]bool{
+		defaultAddr:            false,
+		"localhost:9101":       false,
+		"LOCALHOST.:9101":      false,
+		"[::1]:9101":           false,
+		"127.0.0.1:0":          false,
+		":9101":                true, // 没写主机名等于监听全部网卡
+		"0.0.0.0:9101":         true,
+		"[::]:9101":            true,
+		"192.168.1.10:9101":    true,
+		"sim.example.com:9101": true,
+	}
+	for addr, want := range cases {
+		if got := listensBeyondLocal(addr); got != want {
+			t.Errorf("listensBeyondLocal(%q) = %v，应为 %v", addr, got, want)
+		}
+	}
+}
+
 func mustRead(t *testing.T, name string) []byte {
 	t.Helper()
 	blob, err := os.ReadFile(name)

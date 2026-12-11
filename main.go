@@ -295,6 +295,11 @@ func serve(args []string) error {
 	fmt.Printf("  应答签名方式        %s\n", modeLabel(stSettings.PlatformMode))
 	fmt.Printf("  商户请求验签        %s\n", signLabel(stSettings.StrictSign))
 	fmt.Printf("  数据目录            %s\n\n", dataLabel)
+	if listensBeyondLocal(addr) {
+		fmt.Printf("  警告：监听地址 %s 接受来自其它机器的连接，而控制 API 没有鉴权。\n", addr)
+		fmt.Printf("        能访问这个端口的任何人都可以读取商户的 APIv3 密钥与测试商户私钥，模拟支付、修改设置。\n")
+		fmt.Printf("        请只在可信的网络里这样运行，不要把它暴露到公网。\n\n")
+	}
 
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -334,6 +339,23 @@ func port(addr string) string {
 		return addr
 	}
 	return p
+}
+
+// listensBeyondLocal 报告监听地址是否会接受本机以外的连接：主机名为空、0.0.0.0 或 :: 时监听全部网卡，
+// 其余情况只有回环地址与 localhost 算本机。控制 API 没有鉴权，监听这些地址时要提醒使用者。
+func listensBeyondLocal(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback()
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	return host != "localhost" && !strings.HasSuffix(host, ".localhost")
 }
 
 // loadConfig 读取配置文件。没有指定路径时自动加载当前目录的 config.json。
