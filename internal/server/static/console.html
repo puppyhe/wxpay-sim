@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>微信支付模拟器</title>
+  <link rel="stylesheet" href="/mock/static/console.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">微信支付模拟器<span class="ver" id="version"></span></div>
+  <div class="chips">
+    <span class="chip" id="chip-mode">-</span>
+    <span class="chip" id="chip-sign">-</span>
+    <span class="chip" id="chip-autopay">-</span>
+    <span class="chip neutral" id="chip-stats">-</span>
+    <span class="chip neutral" id="chip-conn">连接中…</span>
+  </div>
+</header>
+
+<div class="page">
+  <section class="card">
+    <div class="connect-grid">
+      <div>
+        <div class="label">接入地址（替代 https://api.mch.weixin.qq.com）</div>
+        <div class="copyline"><code id="base-url">-</code><button class="btn btn-sm" data-act="copy" data-target="base-url">复制</button></div>
+      </div>
+      <div>
+        <div class="label" id="serial-label">平台证书序列号</div>
+        <div class="copyline"><code id="serial">-</code><button class="btn btn-sm" data-act="copy" data-target="serial">复制</button></div>
+      </div>
+      <div>
+        <div class="label">运行时长</div>
+        <div class="mono" id="uptime">-</div>
+      </div>
+    </div>
+  </section>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-act="tab" data-tab="orders">订单 <span class="badge" id="badge-orders"></span></button>
+    <button class="tab" data-act="tab" data-tab="events">回调通知 <span class="badge" id="badge-events"></span></button>
+    <button class="tab" data-act="tab" data-tab="refunds">退款单 <span class="badge" id="badge-refunds"></span></button>
+    <button class="tab" data-act="tab" data-tab="merchants">商户与密钥</button>
+    <button class="tab" data-act="tab" data-tab="logs">请求日志</button>
+    <button class="tab" data-act="tab" data-tab="settings">设置</button>
+  </nav>
+
+  <main>
+    <section class="tabpane" data-pane="orders">
+      <div class="card">
+        <div class="toolbar">
+          <select id="order-mchid"><option value="">全部商户</option></select>
+          <select id="order-state">
+            <option value="">全部状态</option>
+            <option value="NOTPAY">NOTPAY 未支付</option>
+            <option value="SUCCESS">SUCCESS 已支付</option>
+            <option value="REFUND">REFUND 已退款</option>
+            <option value="CLOSED">CLOSED 已关闭</option>
+          </select>
+          <input type="text" id="order-q" placeholder="搜索商户订单号 / 微信订单号 / prepay_id" style="min-width:280px">
+          <button class="btn" data-act="refresh">刷新</button>
+          <span class="muted" id="orders-total"></span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th>下单时间</th><th>商户订单号</th><th>商户号</th><th>场景</th><th>金额</th>
+              <th>交易状态</th><th>回调</th><th>操作</th>
+            </tr></thead>
+            <tbody id="orders-body"></tbody>
+          </table>
+        </div>
+        <div class="hint" style="margin-top:8px">
+          下单后订单停留在「未支付」。点「模拟支付成功」相当于用户在微信里付了款，模拟器会立刻向项目的 notify_url 推送支付成功回调；
+          「支付失败」相当于用户取消支付或支付出错：订单保持未支付，微信支付不会为此推送回调。过了支付结束时间的订单不能再支付，需要项目调用关单接口。
+        </div>
+      </div>
+    </section>
+
+    <section class="tabpane hide" data-pane="events">
+      <div class="card">
+        <div class="toolbar">
+          <select id="event-status">
+            <option value="">全部状态</option>
+            <option value="pending">待投递</option>
+            <option value="succeeded">已送达</option>
+            <option value="failed">失败，等待重试</option>
+            <option value="exhausted">已放弃</option>
+          </select>
+          <button class="btn" data-act="refresh">刷新</button>
+          <span class="muted">项目应答 2xx 视为接收成功；否则按 15s/15s/30s/3m/10m/20m/30m/30m/30m/60m/3h/3h/3h/6h/6h 重试。可在「设置」里加速。「签名探测」用错误的签名重发，检验项目是否验签。</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th>产生时间</th><th>事件类型</th><th>关联单号</th><th>状态</th><th>已尝试</th>
+              <th>下次重试</th><th>通知地址</th><th>最近应答</th><th>操作</th>
+            </tr></thead>
+            <tbody id="events-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="tabpane hide" data-pane="refunds">
+      <div class="card">
+        <div class="toolbar">
+          <button class="btn" data-act="refresh">刷新</button>
+          <span class="muted">退款单由项目调用退款接口产生。处理中 / 异常的退款单可以在这里推进状态，模拟异常退款后重试成功或关闭。</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th>创建时间</th><th>商户退款单号</th><th>商户订单号</th><th>商户号</th><th>退款金额</th>
+              <th>状态</th><th>操作</th>
+            </tr></thead>
+            <tbody id="refunds-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="tabpane hide" data-pane="merchants">
+      <div class="card">
+        <h3>平台验签密钥</h3>
+        <div class="hint" id="platform-hint"></div>
+        <div class="form" style="margin-top:10px">
+          <div class="field wide">
+            <label id="pubkey-label">微信支付公钥（pub_key.pem）</label>
+            <textarea id="pubkey-pem" rows="9" readonly></textarea>
+            <div><button class="btn btn-sm" data-act="copy" data-target="pubkey-pem">复制</button></div>
+          </div>
+          <div class="field wide">
+            <label id="cert-label">平台证书（手动配置平台证书时使用）</label>
+            <textarea id="cert-pem" rows="9" readonly></textarea>
+            <div><button class="btn btn-sm" data-act="copy" data-target="cert-pem">复制</button></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar">
+          <button class="btn btn-primary" data-act="merchant-generate">生成测试商户</button>
+          <button class="btn" data-act="merchant-new">登记已有商户</button>
+          <span class="muted">
+            登记了商户证书（或公钥）的商户，请求签名会被严格校验；未登记的商户在宽松模式下自动登记并跳过验签。
+          </span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th>商户号</th><th>名称</th><th>商户证书序列号</th><th>appid</th><th>APIv3 密钥</th>
+              <th>请求验签</th><th>来源</th><th>操作</th>
+            </tr></thead>
+            <tbody id="merchants-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="tabpane hide" data-pane="logs">
+      <div class="card">
+        <div class="toolbar">
+          <button class="btn" data-act="refresh">刷新</button>
+          <span class="muted">最近 200 条 /v3 请求。点「详情」查看请求体与应答原文。</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th>时间</th><th>方法</th><th>路径</th><th>商户号</th><th>验签</th><th>状态码</th><th>耗时</th><th>操作</th>
+            </tr></thead>
+            <tbody id="logs-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="tabpane hide" data-pane="settings">
+      <div class="card">
+        <h3>运行设置</h3>
+        <div class="hint">这里的修改立即生效，但只对本次运行有效：每次启动都按「默认值 ← config.json ← 命令行参数」重新决定设置。要固定下来，写进 config.json 的 settings。</div>
+        <div class="form" id="settings-form"></div>
+        <div style="margin-top:14px"><button class="btn btn-primary" data-act="save-settings">保存设置</button></div>
+      </div>
+
+      <div class="card">
+        <h3>故障注入</h3>
+        <div class="hint">让匹配的 /v3 请求返回指定错误、变慢，或用错误的签名应答（签名探测），用来测试项目的重试、超时、降级与验签逻辑。「剩余次数」填 0 表示一直生效。</div>
+        <div class="form" id="fault-form" style="margin-top:10px"></div>
+        <div style="margin-top:14px"><button class="btn" data-act="add-fault">添加规则</button></div>
+        <div class="table-wrap" style="margin-top:12px">
+          <table>
+            <thead><tr><th>匹配条件</th><th>效果</th><th>已触发</th><th>剩余</th><th>操作</th></tr></thead>
+            <tbody id="faults-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card danger-zone">
+        <h3>清空测试数据</h3>
+        <div class="hint">删除全部订单、退款单、回调通知、请求日志与故障规则；商户、平台密钥和设置会保留。</div>
+        <div style="margin-top:10px"><button class="btn btn-danger" data-act="reset">清空订单与回调</button></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="modal-root"></div>
+<div id="toast-root"></div>
+<script src="/mock/static/console.js"></script>
+</body>
+</html>

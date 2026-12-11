@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>微信支付 · 模拟收银台</title>
+  <style>
+    :root { --green: #07c160; --green-dark: #06ad56; --text: #1f2329; --muted: #8a9099; --border: #e3e5e8; --bg: #ededed; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
+    header { background: #fff; padding: 14px 16px; font-weight: 600; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+    header span { font-size: 12px; font-weight: 400; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; }
+    main { max-width: 420px; margin: 0 auto; padding: 24px 16px 40px; }
+    .sheet { background: #fff; border-radius: 12px; padding: 28px 20px 20px; box-shadow: 0 1px 4px rgba(0, 0, 0, .05); }
+    .payee { text-align: center; color: var(--muted); font-size: 13px; }
+    .amount { text-align: center; font-size: 40px; font-weight: 500; margin: 6px 0 18px; }
+    .amount small { font-size: 22px; margin-right: 2px; }
+    .row { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; padding: 9px 0; border-top: 1px solid var(--border); word-break: break-all; }
+    .row span:first-child { color: var(--muted); flex: none; }
+    .btn { display: block; width: 100%; margin-top: 18px; padding: 12px; border: 0; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .pay { background: var(--green); color: #fff; }
+    .pay:active { background: var(--green-dark); }
+    .cancel { background: #fff; color: var(--text); border: 1px solid var(--border); font-weight: 400; margin-top: 10px; }
+    .tip { text-align: center; color: var(--muted); font-size: 12px; margin-top: 20px; }
+    .banner { text-align: center; padding: 14px; border-radius: 8px; background: #e8f8ef; color: var(--green-dark); margin-bottom: 8px; }
+    .banner.gray { background: #f1f2f4; color: #555; }
+    .hide { display: none !important; }
+    .state { text-align: center; padding: 40px 0 8px; }
+    .state .icon { width: 56px; height: 56px; border-radius: 50%; background: var(--green); color: #fff; font-size: 30px; line-height: 56px; margin: 0 auto 12px; }
+    .state .icon.gray { background: #c8c9cc; }
+  </style>
+</head>
+<body>
+<header>微信支付<span>本地模拟收银台</span></header>
+<main>
+  <div class="sheet">
+    <div id="loading" class="tip">正在加载订单…</div>
+
+    <div id="pending" class="hide">
+      <div class="payee">收款方 <span id="mchid"></span></div>
+      <div class="amount"><small>¥</small><span id="amount"></span></div>
+      <div class="row"><span>商品</span><span id="desc"></span></div>
+      <div class="row"><span>订单号</span><span id="out-trade-no"></span></div>
+      <button class="btn pay" id="pay-btn">立即支付</button>
+      <button class="btn cancel" id="cancel-btn">取消支付</button>
+    </div>
+
+    <div id="done" class="state hide">
+      <div class="icon" id="done-icon">✓</div>
+      <div id="done-title"></div>
+      <div class="tip" id="done-tip"></div>
+      <button class="btn pay" id="done-btn">完成</button>
+    </div>
+
+    <p class="tip">这是本地模拟收银台，不会产生真实扣款。点击「立即支付」后，模拟器会向项目的 notify_url 推送支付成功回调；「取消支付」后订单保持未支付，不会推送回调。</p>
+  </div>
+</main>
+<script>
+  (function () {
+    var params = new URLSearchParams(location.search);
+    var identity = { prepay_id: params.get('prepay_id') || '', pr: params.get('pr') || '' };
+    var redirectURL = params.get('redirect_url') || '';
+    var $ = function (id) { return document.getElementById(id); };
+    var show = function (id) { $(id).classList.remove('hide'); };
+    var hide = function (id) { $(id).classList.add('hide'); };
+    var text = function (id, value) { $(id).textContent = value == null ? '' : value; };
+    var current = null;
+    var payable = function (order) { return order.state === 'NOTPAY' && !order.expired; };
+
+    function leave() {
+      if (redirectURL) { location.href = redirectURL; return; }
+      $('done-tip').textContent = '可以关闭此页面';
+    }
+
+    function finish(ok, title) {
+      hide('pending');
+      show('done');
+      $('done-icon').className = 'icon' + (ok ? '' : ' gray');
+      $('done-icon').textContent = ok ? '✓' : '–';
+      text('done-title', title);
+      if (ok) {
+        text('done-tip', redirectURL ? '正在返回商家页面…' : '支付成功，可以关闭此页面');
+        if (redirectURL) setTimeout(leave, 1500);
+      } else {
+        text('done-tip', '可以关闭此页面');
+      }
+    }
+
+    function render(order) {
+      current = order;
+      hide('loading');
+      text('mchid', order.mchid);
+      text('amount', order.amount_yuan);
+      text('desc', order.description || '-');
+      text('out-trade-no', order.out_trade_no);
+      if (order.state === 'SUCCESS' || order.state === 'REFUND') {
+        finish(true, '该订单已支付');
+        return;
+      }
+      if (!payable(order)) {
+        finish(false, order.expired ? '订单已过支付结束时间，无法支付' : (order.state_desc || '订单已关闭，无法支付'));
+        return;
+      }
+      show('pending');
+    }
+
+    function request(path, method, body) {
+      return fetch(path, {
+        method: method,
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      }).then(function (res) {
+        return res.text().then(function (raw) {
+          var data = null;
+          try { data = raw ? JSON.parse(raw) : null; } catch (err) { data = null; }
+          if (!res.ok) throw new Error((data && data.message) || ('HTTP ' + res.status));
+          return data;
+        });
+      });
+    }
+
+    var query = identity.prepay_id ? 'prepay_id=' + encodeURIComponent(identity.prepay_id) : 'pr=' + encodeURIComponent(identity.pr);
+    request('/mock/api/cashier?' + query).then(function (order) {
+      if (!order || !order.found) {
+        hide('loading');
+        finish(false, '订单不存在或链接已失效');
+        return;
+      }
+      render(order);
+    }).catch(function (err) {
+      hide('loading');
+      finish(false, '加载失败：' + err.message);
+    });
+
+    $('pay-btn').addEventListener('click', function () {
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = '支付中…';
+      request('/mock/api/cashier/pay', 'POST', identity).then(function (order) {
+        finish(order.state === 'SUCCESS' || order.state === 'REFUND', '支付成功');
+      }).catch(function (err) {
+        btn.disabled = false;
+        btn.textContent = '立即支付';
+        alert('支付失败：' + err.message);
+      });
+    });
+
+    $('cancel-btn').addEventListener('click', function () {
+      hide('pending');
+      show('done');
+      $('done-icon').className = 'icon gray';
+      $('done-icon').textContent = '–';
+      text('done-title', '已取消支付');
+      text('done-tip', redirectURL ? '正在返回商家页面…' : '订单保持未支付，可以关闭此页面');
+      // 和真实的微信支付一样：取消支付不会通知商户后台，订单保持未支付。这里只是把原因记在模拟器里。
+      if (current) {
+        request('/mock/api/orders/' + encodeURIComponent(current.mchid) + '/' + encodeURIComponent(current.out_trade_no) + '/pay-error', 'POST', { reason: '用户取消支付' })
+          .catch(function () { /* 记录失败原因失败也不影响页面 */ });
+      }
+      if (redirectURL) setTimeout(leave, 800);
+    });
+
+    $('done-btn').addEventListener('click', leave);
+  })();
+</script>
+</body>
+</html>
