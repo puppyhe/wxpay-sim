@@ -1,10 +1,14 @@
 package server
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -129,6 +133,9 @@ func mustStatic(t *testing.T, name string) string {
 // 查询串不参与匹配。不是以请求方法或 /v3/ 开头的片段（例如应答示例）不算接口写法。
 var readmeEndpointRe = regexp.MustCompile("^(?:(GET|POST|PUT|DELETE|PATCH)\\s+)?(/v3/[^?\\s`]+)")
 
+// readmeCodeRe 匹配 README 里用反引号标出的代码片段。
+var readmeCodeRe = regexp.MustCompile("`([^`\n]+)`")
+
 // expandEndpointPattern 把路径里的占位符换成具体取值：场景占位符展开成四种支付场景，其余占位符换成样例值。
 func expandEndpointPattern(pattern string) []string {
 	i := strings.Index(pattern, "{")
@@ -173,7 +180,7 @@ func TestReadmeEndpoints(t *testing.T) {
 	tableStart, tableEnd := readmeSection(t, readme, "### 接口与官方文档对照", "### 微信支付接口变了怎么改")
 	s := &Server{}
 	inTable := map[string]bool{}
-	for _, m := range regexp.MustCompile("`([^`\n]+)`").FindAllStringSubmatchIndex(readme, -1) {
+	for _, m := range readmeCodeRe.FindAllStringSubmatchIndex(readme, -1) {
 		em := readmeEndpointRe.FindStringSubmatch(readme[m[2]:m[3]])
 		if em == nil {
 			continue
@@ -206,5 +213,76 @@ func TestReadmeEndpoints(t *testing.T) {
 		if !inTable[want] {
 			t.Errorf("README「接口与官方文档对照」一节缺少 %s", want)
 		}
+	}
+}
+
+// readmeControlRe 匹配控制 API 的接口写法，例如 `GET /mock/api/orders/{mchid}/{out_trade_no}`；
+// 查询串不参与匹配。
+var readmeControlRe = regexp.MustCompile(`^(GET|POST|PUT|DELETE|PATCH)\s+(/mock/api/[^?\s]+)`)
+
+// muxRoutes 解析 mockapi.go，取出注册在 mux 上的全部路由，请求方法与路径写在一起，如 "GET /mock/api/logs"。
+// ServeMux 不能列出已注册的路由，所以从源码里读；每条路由的模式都必须是字符串字面量，否则这里会报错。
+func muxRoutes(t *testing.T) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "mockapi.go", nil, 0)
+	if err != nil {
+		t.Fatalf("解析 mockapi.go 失败: %v", err)
+	}
+	var routes []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || (sel.Sel.Name != "HandleFunc" && sel.Sel.Name != "Handle") {
+			return true
+		}
+		lit, ok := call.Args[0].(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			t.Errorf("mockapi.go:%d: 注册路由的模式要写成字符串字面量，否则无法与 README 核对", fset.Position(call.Pos()).Line)
+			return true
+		}
+		pattern, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			t.Fatalf("mockapi.go:%d: 路由模式不是合法的字符串字面量: %v", fset.Position(lit.Pos()).Line, err)
+		}
+		routes = append(routes, pattern)
+		return true
+	})
+	return routes
+}
+
+// README「控制台与控制 API」一节列出的控制 API 必须与实际注册的路由一致，每个接口都写成「请求方法 + 完整路径」。
+// TestReadmeEndpoints 只核对 /v3 接口，控制 API 由这里把关：新增路由后忘了补文档，或者文档里的接口已被删掉，都会失败。
+func TestReadmeControlAPI(t *testing.T) {
+	blob, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatalf("读取 README.md 失败: %v", err)
+	}
+	start, end := readmeSection(t, string(blob), "## 控制台与控制 API", "### 设置项")
+	documented := map[string]bool{}
+	for _, m := range readmeCodeRe.FindAllStringSubmatch(string(blob)[start:end], -1) {
+		if e := readmeControlRe.FindStringSubmatch(m[1]); e != nil {
+			documented[e[1]+" "+e[2]] = true
+		}
+	}
+	registered := 0
+	for _, route := range muxRoutes(t) {
+		if !strings.Contains(route, " /mock/api/") {
+			continue
+		}
+		registered++
+		if !documented[route] {
+			t.Errorf("控制 API %s 没有写进 README「控制台与控制 API」一节", route)
+		}
+		delete(documented, route)
+	}
+	for route := range documented {
+		t.Errorf("README 里的控制 API %s 没有被模拟器实现", route)
+	}
+	if registered == 0 {
+		t.Fatal("没有在 mockapi.go 里找到控制 API 的路由，注册方式是不是改了？")
 	}
 }

@@ -240,6 +240,8 @@ curl -X POST http://127.0.0.1:9101/mock/api/faults \
   -d '{"path_prefix":"/v3/pay/transactions/jsapi","http_status":429,"remaining":2}'
 ```
 
+故障规则只保存在内存里，重启模拟器后清空，需要重新添加。
+
 其它常用的异常场景：
 
 | 场景 | 做法 |
@@ -281,26 +283,29 @@ curl -X POST http://127.0.0.1:9101/mock/api/faults \
 | 接口 | 作用 |
 |---|---|
 | `GET /mock/api/overview` | 概览：订单数、待投递回调数、商户数、接入地址、平台证书序列号 |
-| `GET` / `PUT` / `PATCH /mock/api/settings` | 读取或修改设置（JSON，只改传入的字段） |
+| `GET /mock/api/settings`、`PUT /mock/api/settings`、`PATCH /mock/api/settings` | 读取或修改设置（JSON，只改传入的字段） |
 | `GET /mock/api/platform` | 当前模式下的平台证书或微信支付公钥 |
 | `GET /mock/api/orders?mchid=&state=&q=&limit=&offset=` | 订单列表，`q` 匹配商户订单号、微信订单号、prepay_id |
 | `GET /mock/api/orders/{mchid}/{out_trade_no}` | 订单详情，含退款单与回调事件 |
 | `POST /mock/api/orders/{mchid}/{out_trade_no}/pay` | 模拟支付成功 |
 | `POST /mock/api/orders/{mchid}/{out_trade_no}/pay-error` | 模拟支付失败，请求体 `{"reason": "..."}` 可省略 |
+| `GET /mock/api/cashier?prepay_id=`、`GET /mock/api/cashier?pr=` | 收银台读取订单：按 prepay_id 或 Native 二维码里的 pr 找到订单，返回金额、状态与是否已过支付结束时间；找不到时 `found` 为 `false` |
+| `POST /mock/api/cashier/pay` | 收银台付款：请求体 `{"prepay_id": "..."}` 或 `{"pr": "..."}`，等同于模拟支付成功 |
 | `GET /mock/api/refunds`、`GET /mock/api/refunds/{mchid}/{out_refund_no}` | 退款单 |
-| `POST /mock/api/refunds/{mchid}/{out_refund_no}/succeed`、`/close` | 把退款单置为成功或关闭 |
+| `POST /mock/api/refunds/{mchid}/{out_refund_no}/succeed`、`POST /mock/api/refunds/{mchid}/{out_refund_no}/close` | 把退款单置为成功或关闭 |
 | `GET /mock/api/events?mchid=&status=&event_type=&out_trade_no=` | 回调事件及每次投递的记录 |
+| `GET /mock/api/events/{id}` | 单条通知，含解密后的通知明文与每次投递的记录 |
 | `POST /mock/api/events/{id}/resend` | 立即重发；请求体 `{"probe": true}` 表示用错误签名重发 |
 | `GET /mock/api/logs` | `/v3` 请求日志（含验签结果、请求与应答体） |
-| `GET` / `POST /mock/api/faults`、`DELETE /mock/api/faults/{id}` | 故障注入规则 |
-| `GET` / `POST /mock/api/merchants` | 商户列表；登记已有商户 |
+| `GET /mock/api/faults`、`POST /mock/api/faults`、`DELETE /mock/api/faults/{id}` | 故障注入规则 |
+| `GET /mock/api/merchants`、`POST /mock/api/merchants` | 商户列表；登记已有商户 |
 | `POST /mock/api/merchants/generate` | 生成测试商户，响应里带私钥（只返回这一次） |
-| `GET /mock/api/merchants/{mchid}`、`GET .../{mchid}/secret` | 商户信息；`secret` 额外返回私钥与证书 |
+| `GET /mock/api/merchants/{mchid}`、`GET /mock/api/merchants/{mchid}/secret` | 商户信息；`secret` 额外返回私钥与证书 |
 | `PUT /mock/api/merchants/{mchid}` | 用 JSON 补丁更新商户，只改传入的字段；`appids` 可以是数组，也可以是逗号分隔的字符串 |
 | `DELETE /mock/api/merchants/{mchid}` | 删除商户，历史订单保留 |
 | `POST /mock/api/reset` | 清空订单、退款单、回调、日志与故障规则，保留商户与设置 |
 
-控制 API 没有鉴权，所以模拟器默认只监听 `127.0.0.1`，**不要把它暴露到公网**。
+控制 API 没有鉴权：`GET /mock/api/merchants` 会返回各商户的 APIv3 密钥（登记的是已有商户时，就是真实商户的密钥），`/mock/api/merchants/{mchid}/secret` 还会返回测试商户的私钥。所以模拟器默认只监听 `127.0.0.1`，**不要把它暴露到公网**。用 `-addr` 监听其它地址（例如 `0.0.0.0:9101`）后，能连到这个端口的任何机器都能调用控制 API，启动时会为此打印一条警告。
 
 ### 设置项
 
@@ -330,6 +335,8 @@ curl -X POST http://127.0.0.1:9101/mock/api/faults \
 - `merchants/<商户号>/`：`init` 导出的测试商户私钥、证书与信息。
 
 这些文件里有私钥和 APIv3 密钥，不要提交到代码仓库。加 `-no-persist` 可以让所有数据只保存在内存里，适合放进自动化测试。
+
+设置、故障注入规则、请求日志与账单下载地址只保存在内存里，重启后清空。重启后，待投递和等待重试的通知会继续投递，已放弃的不会。
 
 ## 与真实微信支付的差异
 
@@ -377,7 +384,7 @@ internal/server/        HTTP 层：/v3 接口、控制 API、控制台页面（s
 5. **账单格式变了**：改 `internal/sim/bill.go`。
 6. 改完对照官方文档补测试：`internal/server/*_test.go` 与 `internal/sim/sim_test.go`。其中 `sdk_official_test.go` 和 `sdk_gopay_test.go` 用官方 SDK 走完整流程，最容易发现协议层面的偏差。
 
-README 里出现的每个接口路径都有测试核对（`static_test.go` 的 `TestReadmeEndpoints`），改了 `resolve()` 之后它会提醒你同步修改 README。
+README 里出现的每个 `/v3` 接口都有测试核对（`static_test.go` 的 `TestReadmeEndpoints`），改了 `resolve()` 之后它会提醒你同步修改 README。控制 API 的接口表由同文件的 `TestReadmeControlAPI` 核对，在 `mockapi.go` 里增删路由后同样要同步文档。
 
 ### 运行测试
 
